@@ -19,8 +19,8 @@ class RecordingTextures {
  public:
   TextureOps ops() {
     TextureOps o;
-    o.upload_alpha = [this](const unsigned char* data, int width, int height, int stride, unsigned reuse) {
-      const unsigned id = reuse != 0 ? reuse : next_++;
+    o.upload_alpha = [this](const unsigned char* data, int width, int height, int stride, TextureId reuse) {
+      const TextureId id = reuse != 0 ? reuse : next_++;
       Texture& t = live_[id];
       t = {width, height, 1, {}};
       for (int y = 0; y < height; ++y) {
@@ -32,32 +32,33 @@ class RecordingTextures {
       return id;
     };
     o.upload_rgba = [this](const unsigned char* data, int width, int height) {
-      const unsigned id = next_++;
+      const TextureId id = next_++;
       live_[id] = {width, height, 4, {data, data + static_cast<size_t>(width) * static_cast<size_t>(height) * 4}};
       ++uploads_;
       last_ = id;
       return id;
     };
-    o.destroy = [this](unsigned id) {
+    o.destroy = [this](TextureId id) {
       destroyed_.push_back(id);
       live_.erase(id);
     };
     return o;
   }
 
-  const Texture* find(unsigned id) const {
+  const Texture* find(TextureId id) const {
     const auto it = live_.find(id);
     return it == live_.end() ? nullptr : &it->second;
   }
   int uploads() const { return uploads_; }
-  unsigned last_upload() const { return last_; }
+  TextureId last_upload() const { return last_; }
   size_t live() const { return live_.size(); }
-  const std::vector<unsigned>& destroyed() const { return destroyed_; }
+  const std::vector<TextureId>& destroyed() const { return destroyed_; }
 
  private:
-  std::map<unsigned, Texture> live_;
-  std::vector<unsigned> destroyed_;
-  unsigned next_ = 1, last_ = 0;
+  std::map<TextureId, Texture> live_;
+  std::vector<TextureId> destroyed_;
+  // Start above 32 bits to verify 64-bit texture handles (e.g. D3D11 SRV pointers) never truncate.
+  TextureId next_ = 0x100000001ULL, last_ = 0;
   int uploads_ = 0;
 };
 

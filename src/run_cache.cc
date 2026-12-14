@@ -8,9 +8,12 @@
 #include <cstring>
 #include <vector>
 
+#ifndef IMGUI_ACCESSKIT_NO_OPENGL
 #include <SDL3/SDL_opengl.h>
+#endif
 #include <pango/pangocairo.h>
 
+#ifndef IMGUI_ACCESSKIT_NO_OPENGL
 #ifndef GL_TEXTURE_SWIZZLE_RGBA
 #define GL_TEXTURE_SWIZZLE_RGBA 0x8E46
 #endif
@@ -22,6 +25,7 @@
 #endif
 #ifndef GL_UNPACK_ROW_LENGTH
 #define GL_UNPACK_ROW_LENGTH 0x0CF2
+#endif
 #endif
 
 namespace imgui_accesskit::text {
@@ -90,7 +94,13 @@ bool may_need_color(const std::string& text) {
 
 }  // namespace
 
-unsigned upload_rgba_texture(const unsigned char* data, int width, int height) {
+TextureId upload_rgba_texture(const unsigned char* data, int width, int height) {
+#ifdef IMGUI_ACCESSKIT_NO_OPENGL
+  (void)data;
+  (void)width;
+  (void)height;
+  return 0;
+#else
   GLuint tex = 0;
   glGenTextures(1, &tex);
   if (!tex) return 0;
@@ -101,11 +111,20 @@ unsigned upload_rgba_texture(const unsigned char* data, int width, int height) {
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
   glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
   glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
-  return tex;
+  return static_cast<TextureId>(tex);
+#endif
 }
 
-unsigned upload_alpha_texture(const unsigned char* data, int width, int height, int stride, unsigned reuse) {
-  GLuint tex = reuse;
+TextureId upload_alpha_texture(const unsigned char* data, int width, int height, int stride, TextureId reuse) {
+#ifdef IMGUI_ACCESSKIT_NO_OPENGL
+  (void)data;
+  (void)width;
+  (void)height;
+  (void)stride;
+  (void)reuse;
+  return 0;
+#else
+  GLuint tex = static_cast<GLuint>(reuse);
   if (!tex) glGenTextures(1, &tex);
   if (!tex) return 0;
   glBindTexture(GL_TEXTURE_2D, tex);
@@ -119,13 +138,18 @@ unsigned upload_alpha_texture(const unsigned char* data, int width, int height, 
   glPixelStorei(GL_UNPACK_ROW_LENGTH, stride);
   glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, width, height, 0, GL_RED, GL_UNSIGNED_BYTE, data);
   glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-  return tex;
+  return static_cast<TextureId>(tex);
+#endif
 }
 
-void delete_texture(unsigned texture) {
+void delete_texture(TextureId texture) {
+#ifdef IMGUI_ACCESSKIT_NO_OPENGL
+  (void)texture;
+#else
   if (!texture) return;
-  GLuint t = texture;
+  GLuint t = static_cast<GLuint>(texture);
   glDeleteTextures(1, &t);
+#endif
 }
 
 RunCache::RunCache(TextureOps textures)

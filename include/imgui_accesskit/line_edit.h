@@ -5,6 +5,7 @@
 // backend positions the IME window. ImGui InputText is never used for user text.
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 #include <SDL3/SDL.h>
@@ -80,7 +81,7 @@ class LineEdit {
   bool focused_ = false, dirty_ = true, font_dirty_ = true, dragging_ = false;
   unsigned revision_ = 0;
   float scale_ = 0, scroll_x_ = 0, line_h_ = 0, ascent_ = 0, baseline_ = 0;
-  unsigned texture_ = 0;
+  uint64_t texture_ = 0;
   int tex_w_ = 0, tex_h_ = 0;
   RunCache& cache_;
   ImVec2 text_origin_{0, 0};

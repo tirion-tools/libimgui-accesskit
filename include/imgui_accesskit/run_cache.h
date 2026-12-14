@@ -42,11 +42,13 @@ struct RunStyle {
   std::string key() const;
 };
 
+using TextureId = uint64_t;  // holds a GLuint or a 64-bit pointer (ID3D11ShaderResourceView*, etc.); 0 = none
+
 struct TextRun {
-  unsigned texture = 0;
+  TextureId texture = 0;
   // Colour glyphs (emoji: Noto Color Emoji is a bitmap colour font) cannot be tinted masks; runs
   // that contain them get an RGBA layer with those pixels, drawn untinted over the mask.
-  unsigned color_texture = 0;
+  TextureId color_texture = 0;
   int px_w = 0, px_h = 0;  // physical px
   float scale = 1;
   float baseline = 0;      // logical px from the top to the first baseline
@@ -68,19 +70,20 @@ struct TextBox {
 // The default texture backend: OpenGL, with a context current on the calling thread.
 // Uploads an A8 buffer (rows of `stride` bytes) into a GL_R8 texture with the alpha swizzle; 0 on failure.
 // `reuse` (non-zero) is re-specified in place and returned.
-unsigned upload_alpha_texture(const unsigned char* data, int width, int height, int stride, unsigned reuse = 0);
+TextureId upload_alpha_texture(const unsigned char* data, int width, int height, int stride, TextureId reuse = 0);
 // Uploads tightly packed, un-premultiplied RGBA8 pixels into a GL_RGBA8 texture; 0 on failure.
-unsigned upload_rgba_texture(const unsigned char* data, int width, int height);
-void delete_texture(unsigned texture);
+TextureId upload_rgba_texture(const unsigned char* data, int width, int height);
+void delete_texture(TextureId texture);
 
 // Where RunCache and LineEdit put their rasters. Handles are drawn as ImTextureID; 0 = no texture.
-// The defaults are the OpenGL functions above; another renderer (or a headless test) supplies its own,
-// with the same contracts. destroy is never called with 0.
+// The defaults are the OpenGL functions above (no-ops when built with IMGUI_ACCESSKIT_TEXT_OPENGL=OFF);
+// another renderer (D3D11, Vulkan, or a headless test) supplies its own with the same contracts.
+// destroy is never called with 0.
 struct TextureOps {
-  std::function<unsigned(const unsigned char* data, int width, int height, int stride, unsigned reuse)> upload_alpha =
+  std::function<TextureId(const unsigned char* data, int width, int height, int stride, TextureId reuse)> upload_alpha =
       upload_alpha_texture;
-  std::function<unsigned(const unsigned char* data, int width, int height)> upload_rgba = upload_rgba_texture;
-  std::function<void(unsigned texture)> destroy = delete_texture;
+  std::function<TextureId(const unsigned char* data, int width, int height)> upload_rgba = upload_rgba_texture;
+  std::function<void(TextureId texture)> destroy = delete_texture;
 };
 
 class RunCache {
@@ -131,7 +134,7 @@ class RunCache {
   PangoContext* context() const { return context_; }
   PangoLayout* make_layout(const std::string& text, const RunStyle& style);
   const TextureOps& textures() const { return textures_; }
-  void release_texture(unsigned texture) const {
+  void release_texture(TextureId texture) const {
     if (texture != 0) textures_.destroy(texture);
   }
 

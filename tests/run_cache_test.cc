@@ -109,8 +109,8 @@ TEST(RunCache, ColdBudgetDefersUncachedRuns) {
 TEST(RunCache, EvictsLeastRecentlyUsedOverTheByteBudget) {
   RecordingTextures tex;
   RunCache cache(tex.ops());
-  const unsigned alpha = cache.get("alpha", sans()).texture;
-  const unsigned beta = cache.get("beta", sans()).texture;
+  const TextureId alpha = cache.get("alpha", sans()).texture;
+  const TextureId beta = cache.get("beta", sans()).texture;
   for (int i = 0; i < 3; ++i) cache.new_frame(2);
   EXPECT_EQ(cache.size(), 2u) << "under the default budget nothing is evicted";
 
@@ -122,10 +122,10 @@ TEST(RunCache, EvictsLeastRecentlyUsedOverTheByteBudget) {
   cache.get("beta", sans());
   cache.new_frame(2);
   EXPECT_EQ(cache.size(), 1u);
-  EXPECT_EQ(tex.destroyed(), std::vector<unsigned>{alpha});
+  EXPECT_EQ(tex.destroyed(), std::vector<TextureId>{alpha});
   cache.new_frame(2);
   EXPECT_EQ(cache.size(), 0u);
-  EXPECT_EQ(tex.destroyed(), (std::vector<unsigned>{alpha, beta}));
+  EXPECT_EQ(tex.destroyed(), (std::vector<TextureId>{alpha, beta}));
   EXPECT_EQ(cache.texture_bytes(), 0u);
 }
 
