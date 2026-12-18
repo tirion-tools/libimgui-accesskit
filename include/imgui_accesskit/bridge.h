@@ -6,12 +6,14 @@
 // derived id and is counted in duplicate_ids(); tests fail on any repeat).
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <map>
 #include <mutex>
 #include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -86,7 +88,7 @@ class Bridge {
   // SDL_CreateWindow(SDL_WINDOW_HIDDEN) and before showing it (a shown window is refused, start() returns false).
   // false if the adapter could not be created; the application keeps running without accessibility then.
   // `title` labels the root node.
-  bool start(SDL_Window* window, const std::string& title);
+  bool start(SDL_Window* window, std::string_view title);
   void stop();
   ~Bridge() { stop(); }
   // The UI language on the root node (WCAG 3.1.1), a BCP 47 tag such as "en-US"; empty = none.
@@ -103,8 +105,8 @@ class Bridge {
   // Frame protocol. scale = framebuffer px per logical px; window size in logical px.
   void begin_frame(float scale, float width, float height);
   // The returned reference is valid only until the next add()/push(): keep the id, not the reference.
-  Node& add(uint64_t id, Role role, const std::string& key, const std::string& label, int actions = 0);
-  Node& push(uint64_t id, Role role, const std::string& key, const std::string& label);
+  Node& add(uint64_t id, Role role, std::string_view key, std::string_view label, int actions = 0);
+  Node& push(uint64_t id, Role role, std::string_view key, std::string_view label);
   void pop();  // a container without its own rect covers its children
   Node& top() { return nodes_[parents_.back()]; }  // the innermost open container (same validity as add())
   void set_rect(Node& n, float x0, float y0, float x1, float y1);  // logical px
@@ -121,22 +123,92 @@ class Bridge {
   bool take_set_value(uint64_t id, std::string* value);
 
   // Stable id from a widget key (FNV-1a), never 0 or the root id.
-  static uint64_t id_of(const std::string& key);
+  static uint64_t id_of(std::string_view key);
 
   const std::vector<Node>& last_frame() const { return last_frame_; }
   int duplicate_ids() const { return duplicates_; }
   bool active() const { return adapter_ != nullptr; }
   // An assistive technology has asked for the tree (AccessKit activated the adapter). It stays true
   // afterwards: the adapter's deactivation is not tracked.
-  bool at_active() {
-    std::lock_guard<std::mutex> lock(mu_);
-    return builds_ > 0;
-  }
+  bool at_active() const { return builds_.load(std::memory_order_acquire) > 0; }
 
   accesskit_tree_update* build_full_tree();  // AccessKit callbacks (any thread)
+  accesskit_tree_update* build_update();     // Incremental update when synced, else full tree
+  void on_deactivate();
   void on_action(const accesskit_action_request& request);
 
  private:
+  struct FlatIdMap {
+    static constexpr size_t kNotFound = ~size_t{0};
+    struct Slot {
+      uint64_t key = 0;
+      uint32_t gen = 0;
+      uint32_t val = 0;
+    };
+    std::vector<Slot> slots;
+    size_t count = 0;
+    uint32_t gen = 1;
+
+    static size_t hash_index(uint64_t k, size_t mask) {
+      k ^= k >> 33;
+      k *= 0xff51afd7ed558ccdULL;
+      k ^= k >> 33;
+      return static_cast<size_t>(k) & mask;
+    }
+
+    void clear() {
+      count = 0;
+      if (++gen == 0) {
+        for (Slot& s : slots) s.gen = 0;
+        gen = 1;
+      }
+    }
+
+    void rehash(size_t new_cap) {
+      std::vector<Slot> next(new_cap);
+      const size_t mask = new_cap - 1;
+      for (const Slot& s : slots) {
+        if (s.gen != gen) continue;
+        size_t idx = hash_index(s.key, mask);
+        while (next[idx].gen == 1) idx = (idx + 1) & mask;
+        next[idx] = {s.key, 1, s.val};
+      }
+      slots.swap(next);
+      gen = 1;
+    }
+
+    bool insert(uint64_t key, uint32_t val) {
+      if (slots.empty()) {
+        rehash(64);
+      } else if ((count + 1) * 10 >= slots.size() * 6) {
+        rehash(slots.size() * 2);
+      }
+      const size_t mask = slots.size() - 1;
+      size_t idx = hash_index(key, mask);
+      while (slots[idx].gen == gen) {
+        if (slots[idx].key == key) return false;
+        idx = (idx + 1) & mask;
+      }
+      slots[idx] = {key, gen, val};
+      ++count;
+      return true;
+    }
+
+    size_t find_index(uint64_t key) const {
+      if (slots.empty() || count == 0) return kNotFound;
+      const size_t mask = slots.size() - 1;
+      for (size_t idx = hash_index(key, mask); slots[idx].gen == gen; idx = (idx + 1) & mask) {
+        if (slots[idx].key == key) return slots[idx].val;
+      }
+      return kNotFound;
+    }
+
+    bool contains(uint64_t key) const { return find_index(key) != kNotFound; }
+  };
+
+  Node& acquire_node();
+  accesskit_tree_update* build_full_tree_locked();
+
   SDL_Window* window_ = nullptr;
   std::string title_;
   std::string language_ = locale_language();
@@ -148,22 +220,32 @@ class Bridge {
   Uint32 event_type_ = 0;
   float scale_ = 1;
   std::vector<Node> nodes_, last_frame_;
-  std::vector<size_t> parents_;
-  std::vector<bool> parent_has_rect_;
-  std::set<uint64_t> frame_ids_, pending_clicks_, pending_focus_;
+  size_t node_count_ = 0;
+  std::vector<size_t> parents_, node_parent_, pending_diff_;
+  std::vector<uint8_t> parent_has_rect_;
+  FlatIdMap frame_ids_, old_index_map_;
+  std::set<uint64_t> pending_clicks_, pending_focus_;
   std::map<uint64_t, std::string> pending_values_;
-  uint64_t frame_focus_ = 0;
+  uint64_t frame_focus_ = 0, last_focus_ = 0;
+  bool has_frame_ = false;
   int duplicates_ = 0;
-  std::mutex mu_;  // guards published_*, builds_, incoming_
+  std::mutex mu_;  // guards published_*, diff_*, adapter_*, incoming_
   struct Incoming {
     uint64_t node;
     int action;
     std::string value;
   };
-  std::vector<Incoming> incoming_;  // actions from AccessKit's thread, drained by begin_frame()
+  std::vector<Incoming> incoming_, drained_incoming_;  // actions from AccessKit's thread, drained by begin_frame()
+  std::atomic<bool> has_incoming_{false};
   std::vector<Node> published_;
   uint64_t published_focus_ = 0;
-  int builds_ = 0, reported_builds_ = -1;
+  uint64_t published_gen_ = 1;
+  uint64_t adapter_gen_ = 0;
+  bool adapter_needs_full_ = true;
+  uint64_t diff_from_gen_ = 0, diff_to_gen_ = 0;
+  std::vector<size_t> diff_indices_;
+  std::atomic<int> builds_{0};
+  int reported_builds_ = -1;
   bool reported_focus_ = false;
 };
 

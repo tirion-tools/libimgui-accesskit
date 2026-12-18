@@ -8,9 +8,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <list>
+#include <memory>
 #include <string>
-#include <unordered_map>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -94,13 +94,13 @@ class RunCache {
   RunCache& operator=(const RunCache&) = delete;
 
   // A cached run, rasterising it now if needed (no budget: chrome that must appear this frame).
-  const TextRun& get(const std::string& text, const RunStyle& style);
+  const TextRun& get(std::string_view text, const RunStyle& style);
   // Budgeted: nullptr when not cached and this frame's cold budget is spent (caller draws a
   // placeholder and keeps the window invalidated until it fills).
-  const TextRun* try_get(const std::string& text, const RunStyle& style);
+  const TextRun* try_get(std::string_view text, const RunStyle& style);
   // Logical width of the unwrapped single-line text, without rasterising (cached: a cached run's
   // width, else a measured width).
-  float measure(const std::string& text, const RunStyle& style);
+  float measure(std::string_view text, const RunStyle& style);
   // Font metrics in logical px for the style's family/size/weight.
   struct Metrics {
     float ascent = 0, descent = 0;
@@ -113,26 +113,26 @@ class RunCache {
   int cold_this_frame() const { return cold_; }
   double cold_ms_this_frame() const { return spent_ms_; }
   size_t texture_bytes() const { return bytes_; }
-  size_t size() const { return map_.size(); }
+  size_t size() const { return size_; }
   void clear();
 
   // Hit-testing for text selection, on a layout identical to the run's (same text and style; the run
   // need not be rasterised). Offsets are byte offsets into `text`, points logical px relative to the
   // run's top-left. Layouts are kept for the most recently hit-tested runs.
   // The caret position nearest to the point (a grapheme boundary).
-  size_t index_at(const std::string& text, const RunStyle& style, ImVec2 point);
+  size_t index_at(std::string_view text, const RunStyle& style, ImVec2 point);
   // Highlight boxes for the bytes [begin, end), one or more per line; `through_end` (the selection
   // continues after the text) also marks the hard line break after each selected line with a box
   // `break_w` wide, so a selected line break stays visible.
-  void range_boxes(const std::string& text, const RunStyle& style, size_t begin, size_t end, bool through_end,
+  void range_boxes(std::string_view text, const RunStyle& style, size_t begin, size_t end, bool through_end,
                    float break_w, std::vector<TextBox>& out);
   // The word around offset (Unicode word boundaries from Pango), or the grapheme there when the
   // offset is not inside a word; [first, second) in bytes.
-  std::pair<size_t, size_t> word_at(const std::string& text, const RunStyle& style, size_t offset);
+  std::pair<size_t, size_t> word_at(std::string_view text, const RunStyle& style, size_t offset);
 
   // Shared Pango state for the line editor; a layout configured for the style (caller unrefs).
   PangoContext* context() const { return context_; }
-  PangoLayout* make_layout(const std::string& text, const RunStyle& style);
+  PangoLayout* make_layout(std::string_view text, const RunStyle& style);
   const TextureOps& textures() const { return textures_; }
   void release_texture(TextureId texture) const {
     if (texture != 0) textures_.destroy(texture);
@@ -141,30 +141,14 @@ class RunCache {
   size_t byte_budget = size_t{24} << 20;  // A8 texture bytes kept (software GL renderers keep them in RAM)
 
  private:
-  struct Entry {
-    TextRun run;
-    std::list<std::string>::iterator lru;
-    uint64_t frame = 0;
-  };
-  struct HitLayout {
-    PangoLayout* layout = nullptr;
-    int dx = 0, dy = 0;  // where the run's raster puts the layout origin (physical px)
-    std::list<std::string>::iterator lru;
-  };
-  HitLayout& hit_layout(const std::string& text, const RunStyle& style);
-  TextRun rasterize(const std::string& text, const RunStyle& style);
-  const TextRun& insert(std::string key, TextRun run);
-  void touch(Entry& e);
+  struct Impl;
+  TextRun rasterize(std::string_view text, const RunStyle& style);
   TextureOps textures_;
   PangoFontMap* fontmap_ = nullptr;
   PangoContext* context_ = nullptr;
-  std::unordered_map<std::string, Entry> map_;
-  std::unordered_map<std::string, Metrics> metrics_;
-  std::unordered_map<std::string, float> widths_;  // measure() results; cleared when large
-  std::list<std::string> lru_;  // front = most recent
-  std::unordered_map<std::string, HitLayout> hits_;
-  std::list<std::string> hits_lru_;  // front = most recent
+  std::unique_ptr<Impl> impl_;
   size_t bytes_ = 0;
+  size_t size_ = 0;
   uint64_t frame_ = 0;
   double budget_ms_ = 2, spent_ms_ = 0;
   int cold_ = 0, deferred_ = 0;

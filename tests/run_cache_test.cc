@@ -256,5 +256,113 @@ TEST(RunCache, WordAtUsesUnicodeWordBoundaries) {
   EXPECT_EQ(cache.word_at("\u05E9\u05DC\u05D5\u05DD \u05E2\u05D5\u05DC\u05DD", s, 11), (Range{9, 17}));
 }
 
+TEST(RunCache, StringViewSlicesAndDistinctStyleKeysNeverCollide) {
+  RecordingTextures tex;
+  RunCache cache(tex.ops());
+  // Non-null-terminated string_view slices into a larger buffer.
+  const std::string backing = "XXXHelloWorldYYY";
+  const std::string_view slice(backing.data() + 3, 5);  // "Hello"
+  const RunStyle base = sans();
+
+  const TextRun& r1 = cache.get(slice, base);
+  EXPECT_EQ(tex.uploads(), 1);
+  // Same logical text via std::string hits the exact cached run.
+  EXPECT_EQ(&cache.get("Hello", base), &r1);
+  EXPECT_EQ(cache.try_get(slice, base), &r1);
+  EXPECT_FLOAT_EQ(cache.measure(slice, base), r1.size().x);
+  EXPECT_EQ(tex.uploads(), 1);
+
+  // Distinct style fields must produce distinct cache entries.
+  RunStyle bold = base;
+  bold.weight = 600;
+  EXPECT_NE(&cache.get(slice, bold), &r1);
+
+  RunStyle mono = base;
+  mono.family.clear();
+  mono.monospace = true;
+  RunStyle prop = base;
+  prop.family.clear();
+  prop.monospace = false;
+  EXPECT_NE(&cache.get(slice, mono), &cache.get(slice, prop));
+  // Metrics also keep empty-family monospace and proportional distinct.
+  const RunCache::Metrics m_mono = cache.metrics(mono);
+  const RunCache::Metrics m_prop = cache.metrics(prop);
+  EXPECT_GT(m_mono.ascent, 0.0f);
+  EXPECT_GT(m_prop.ascent, 0.0f);
+
+  RunStyle aligned = base;
+  aligned.max_width = 200;
+  aligned.align = Align::kEnd;
+  EXPECT_NE(&cache.get(slice, aligned), &r1);
+
+  // Hit-testing works safely on non-null-terminated slices and default-constructed empty views.
+  std::vector<TextBox> boxes;
+  cache.range_boxes(slice, base, 0, slice.size(), false, 0, boxes);
+  EXPECT_EQ(boxes.size(), 1u);
+  EXPECT_EQ(cache.index_at(slice, base, {-10, 5}), 0u);
+  EXPECT_EQ(cache.index_at(slice, base, {500, 5}), slice.size());
+  EXPECT_EQ(cache.word_at(slice, base, 2), (Range{0, 5}));
+
+  const std::string_view empty_view;
+  EXPECT_EQ(cache.index_at(empty_view, base, {0, 0}), 0u);
+  EXPECT_EQ(cache.word_at(empty_view, base, 0), (Range{0, 0}));
+  EXPECT_FLOAT_EQ(cache.measure(empty_view, base), 0.0f);
+  EXPECT_NE(cache.get(empty_view, base).texture, 0u);
+}
+
+TEST(RunCache, RehashAndBackwardShiftEvictionPreserveRemainingEntries) {
+  RecordingTextures tex;
+  RunCache cache(tex.ops());
+  const RunStyle s = sans();
+  constexpr int kTotal = 140;
+  constexpr int kKeep = 60;
+  std::vector<TextureId> ids(kTotal);
+
+  cache.new_frame(10000);
+  for (int i = 0; i < kTotal; ++i) {
+    const std::string text = "run-" + std::to_string(i);
+    ids[i] = cache.get(text, s).texture;
+    EXPECT_GT(cache.measure("m-" + std::to_string(i), s), 0.0f);
+  }
+  EXPECT_EQ(cache.size(), static_cast<size_t>(kTotal));
+
+  // Exercise hit-layout LRU eviction past kHitLayouts (48).
+  for (int i = 0; i < 64; ++i) {
+    const std::string text = "hit word " + std::to_string(i);
+    EXPECT_EQ(cache.word_at(text, s, 0), (Range{0, 3}));
+  }
+
+  // Advance frames and keep only the newest kKeep runs alive; evict the rest.
+  cache.new_frame(10000);
+  size_t keep_bytes = 0;
+  for (int i = kTotal - kKeep; i < kTotal; ++i) {
+    const TextRun* r = cache.try_get("run-" + std::to_string(i), s);
+    ASSERT_NE(r, nullptr);
+    EXPECT_EQ(r->texture, ids[i]);
+    keep_bytes += r->bytes();
+  }
+  cache.byte_budget = keep_bytes;
+  cache.new_frame(10000);
+  EXPECT_EQ(cache.size(), static_cast<size_t>(kKeep));
+  EXPECT_EQ(cache.texture_bytes(), keep_bytes);
+
+  // Every kept entry must remain findable after backward-shift deletions.
+  const int uploads_before = tex.uploads();
+  for (int i = kTotal - kKeep; i < kTotal; ++i) {
+    const TextRun* r = cache.try_get("run-" + std::to_string(i), s);
+    ASSERT_NE(r, nullptr);
+    EXPECT_EQ(r->texture, ids[i]);
+  }
+  EXPECT_EQ(tex.uploads(), uploads_before);
+
+  // Evicted entries re-rasterise cleanly.
+  EXPECT_NE(cache.get("run-0", s).texture, 0u);
+  EXPECT_EQ(tex.uploads(), uploads_before + 1);
+
+  cache.clear();
+  EXPECT_EQ(cache.size(), 0u);
+  EXPECT_EQ(tex.live(), 0u);
+}
+
 }  // namespace
 }  // namespace imgui_accesskit::text

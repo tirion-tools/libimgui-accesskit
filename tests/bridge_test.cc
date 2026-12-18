@@ -313,5 +313,264 @@ TEST(A11yBridge, ActionsAndTextSetValueReachTheNextFrame) {
   EXPECT_NE(dump.find("actions: [Focus, SetValue], label: \"To\""), std::string::npos) << dump;
 }
 
+TEST(A11yBridge, IncrementalUpdateEmitsOnlyChangedNodesAndFallsBackWhenUnsynced) {
+  Bridge b;
+  const uint64_t list_id = Bridge::id_of("list");
+  const uint64_t a_id = Bridge::id_of("row.a");
+  const uint64_t b_id = Bridge::id_of("row.b");
+  const uint64_t c_id = Bridge::id_of("row.c");
+
+  auto emit_frame = [&](const std::string& label_a, const std::string& label_b, bool include_c,
+                        uint64_t focused_id, bool swap_ab = false) {
+    b.begin_frame(1, 800, 600);
+    b.push(list_id, Role::kList, "list", "Items");
+    if (!swap_ab) {
+      b.add(a_id, Role::kListItem, "row.a", label_a, Bridge::kClick);
+      b.add(b_id, Role::kListItem, "row.b", label_b, Bridge::kClick);
+    } else {
+      b.add(b_id, Role::kListItem, "row.b", label_b, Bridge::kClick);
+      b.add(a_id, Role::kListItem, "row.a", label_a, Bridge::kClick);
+    }
+    if (include_c) b.add(c_id, Role::kListItem, "row.c", "Charlie", Bridge::kClick);
+    b.pop();
+    b.focus(focused_id);
+    b.end_frame(true);
+  };
+
+  // Frame 1 + initial activation (full tree).
+  emit_frame("Alpha", "Bravo", false, a_id);
+  accesskit_tree_update* full = b.build_full_tree();
+  const std::string full_dump = debug_string(full);
+  accesskit_tree_update_free(full);
+  EXPECT_NE(full_dump.find("tree: Some("), std::string::npos) << full_dump;
+  EXPECT_NE(full_dump.find("label: \"Alpha\""), std::string::npos) << full_dump;
+  EXPECT_NE(full_dump.find("label: \"Bravo\""), std::string::npos) << full_dump;
+
+  // Identical frame: no changes, so build_update() emits an empty no-op update.
+  emit_frame("Alpha", "Bravo", false, a_id);
+  accesskit_tree_update* noop = b.build_update();
+  const std::string noop_dump = debug_string(noop);
+  accesskit_tree_update_free(noop);
+  EXPECT_NE(noop_dump.find("nodes: []"), std::string::npos) << noop_dump;
+  EXPECT_NE(noop_dump.find("tree: None"), std::string::npos) << noop_dump;
+
+  // Single-node modification: only row.b is emitted (no tree info, no row.a, no list).
+  emit_frame("Alpha", "Bravo edited", false, a_id);
+  accesskit_tree_update* inc = b.build_update();
+  const std::string inc_dump = debug_string(inc);
+  accesskit_tree_update_free(inc);
+  EXPECT_NE(inc_dump.find("tree: None"), std::string::npos) << inc_dump;
+  EXPECT_NE(inc_dump.find("label: \"Bravo edited\""), std::string::npos) << inc_dump;
+  EXPECT_EQ(inc_dump.find("label: \"Alpha\""), std::string::npos) << inc_dump;
+  EXPECT_EQ(inc_dump.find("label: \"Items\""), std::string::npos) << inc_dump;
+
+  // Focus-only change: 0 nodes emitted, updated focus.
+  emit_frame("Alpha", "Bravo edited", false, b_id);
+  accesskit_tree_update* focus_only = b.build_update();
+  const std::string focus_dump = debug_string(focus_only);
+  accesskit_tree_update_free(focus_only);
+  EXPECT_NE(focus_dump.find("nodes: []"), std::string::npos) << focus_dump;
+  EXPECT_NE(focus_dump.find("focus: #" + std::to_string(b_id)), std::string::npos) << focus_dump;
+
+  // Structural insertion: list + new child c emitted, unchanged a & b omitted.
+  emit_frame("Alpha", "Bravo edited", true, b_id);
+  accesskit_tree_update* added = b.build_update();
+  const std::string added_dump = debug_string(added);
+  accesskit_tree_update_free(added);
+  EXPECT_NE(added_dump.find("tree: None"), std::string::npos) << added_dump;
+  EXPECT_NE(added_dump.find("label: \"Items\""), std::string::npos) << added_dump;
+  EXPECT_NE(added_dump.find("label: \"Charlie\""), std::string::npos) << added_dump;
+  EXPECT_EQ(added_dump.find("label: \"Alpha\""), std::string::npos) << added_dump;
+  EXPECT_EQ(added_dump.find("label: \"Bravo edited\""), std::string::npos) << added_dump;
+
+  // Structural removal: list emitted with updated children, unchanged a & b omitted.
+  emit_frame("Alpha", "Bravo edited", false, b_id);
+  accesskit_tree_update* removed = b.build_update();
+  const std::string removed_dump = debug_string(removed);
+  accesskit_tree_update_free(removed);
+  EXPECT_NE(removed_dump.find("tree: None"), std::string::npos) << removed_dump;
+  EXPECT_NE(removed_dump.find("label: \"Items\""), std::string::npos) << removed_dump;
+  EXPECT_EQ(removed_dump.find("label: \"Alpha\""), std::string::npos) << removed_dump;
+
+  // Child reorder: list emitted, unchanged a & b omitted.
+  emit_frame("Alpha", "Bravo edited", false, b_id, /*swap_ab=*/true);
+  accesskit_tree_update* reordered = b.build_update();
+  const std::string reorder_dump = debug_string(reordered);
+  accesskit_tree_update_free(reordered);
+  EXPECT_NE(reorder_dump.find("tree: None"), std::string::npos) << reorder_dump;
+  EXPECT_NE(reorder_dump.find("label: \"Items\""), std::string::npos) << reorder_dump;
+  EXPECT_EQ(reorder_dump.find("label: \"Alpha\""), std::string::npos) << reorder_dump;
+
+  // Deactivation forces full tree on next build_update().
+  b.on_deactivate();
+  emit_frame("Alpha 2", "Bravo edited", false, b_id, /*swap_ab=*/true);
+  accesskit_tree_update* after_deact = b.build_update();
+  const std::string deact_dump = debug_string(after_deact);
+  accesskit_tree_update_free(after_deact);
+  EXPECT_NE(deact_dump.find("tree: Some("), std::string::npos) << deact_dump;
+  EXPECT_NE(deact_dump.find("label: \"Alpha 2\""), std::string::npos) << deact_dump;
+  EXPECT_NE(deact_dump.find("label: \"Bravo edited\""), std::string::npos) << deact_dump;
+
+  // Skipped update across two changed frames falls back to full tree.
+  emit_frame("Alpha 3", "Bravo edited", false, b_id, /*swap_ab=*/true);
+  emit_frame("Alpha 4", "Bravo edited", false, b_id, /*swap_ab=*/true);
+  accesskit_tree_update* fallback = b.build_update();
+  const std::string fallback_dump = debug_string(fallback);
+  accesskit_tree_update_free(fallback);
+  EXPECT_NE(fallback_dump.find("tree: Some("), std::string::npos) << fallback_dump;
+  EXPECT_NE(fallback_dump.find("label: \"Alpha 4\""), std::string::npos) << fallback_dump;
+  EXPECT_NE(fallback_dump.find("label: \"Bravo edited\""), std::string::npos) << fallback_dump;
+}
+
+TEST(A11yBridge, EveryFieldChangeEmitsUpdateAndRecycledNodesResetCleanly) {
+  Bridge b;
+  const uint64_t doc_id = Bridge::id_of("doc");
+  const uint64_t run_id = Bridge::id_of("doc.run");
+  const uint64_t target_id = Bridge::id_of("target");
+  const uint64_t aux_id = Bridge::id_of("aux");
+
+  auto frame_with = [&](auto mutate_target) {
+    b.begin_frame(1, 640, 480);
+    b.push(doc_id, Role::kDocument, "doc", "Doc");
+    Node& r = b.add(run_id, Role::kTextRun, "doc.run", "");
+    r.value = "hi";
+    r.character_lengths = {1, 1};
+    Node& t = b.add(target_id, Role::kTextInput, "target", "Input", Bridge::kFocus);
+    mutate_target(t, b);
+    b.add(aux_id, Role::kLabel, "aux", "Aux");
+    b.pop();
+    b.end_frame(true);
+  };
+
+  // Baseline frame + sync.
+  frame_with([](Node&, Bridge&) {});
+  accesskit_tree_update_free(b.build_full_tree());
+
+  auto expect_emits = [&](const char* name, auto mutate) {
+    frame_with(mutate);
+    accesskit_tree_update* u = b.build_update();
+    const std::string dump = debug_string(u);
+    accesskit_tree_update_free(u);
+    EXPECT_EQ(dump.find("nodes: []"), std::string::npos) << "field change missed: " << name << "\n" << dump;
+    // Reverting to baseline must also emit an update and bring us back to baseline.
+    frame_with([](Node&, Bridge&) {});
+    accesskit_tree_update* back = b.build_update();
+    const std::string back_dump = debug_string(back);
+    accesskit_tree_update_free(back);
+    EXPECT_EQ(back_dump.find("nodes: []"), std::string::npos) << "revert missed: " << name << "\n" << back_dump;
+  };
+
+  expect_emits("role", [](Node& n, Bridge&) { n.role = Role::kButton; });
+  expect_emits("label", [](Node& n, Bridge&) { n.label = "Changed"; });
+  expect_emits("description", [](Node& n, Bridge&) { n.description = "Help"; });
+  expect_emits("value", [](Node& n, Bridge&) { n.value = "abc"; });
+  expect_emits("url", [](Node& n, Bridge&) { n.url = "https://example.com"; });
+  expect_emits("language", [](Node& n, Bridge&) { n.language = "de"; });
+  expect_emits("bounds", [](Node& n, Bridge& br) { br.set_rect(n, 1, 2, 30, 40); });
+  expect_emits("selected", [](Node& n, Bridge&) { n.selected = 1; });
+  expect_emits("expanded", [](Node& n, Bridge&) { n.expanded = 0; });
+  expect_emits("toggled", [](Node& n, Bridge&) { n.toggled = 1; });
+  expect_emits("checked", [](Node& n, Bridge&) { n.checked = 1; });
+  expect_emits("live", [](Node& n, Bridge&) { n.live = 1; });
+  expect_emits("level", [](Node& n, Bridge&) { n.level = 2; });
+  expect_emits("has_popup", [](Node& n, Bridge&) { n.has_popup = 1; });
+  expect_emits("orientation", [](Node& n, Bridge&) { n.orientation = 2; });
+  expect_emits("modal", [](Node& n, Bridge&) { n.modal = true; });
+  expect_emits("disabled", [](Node& n, Bridge&) { n.disabled = true; });
+  expect_emits("invalid", [](Node& n, Bridge&) { n.invalid = true; });
+  expect_emits("actions", [](Node& n, Bridge&) { n.actions |= Bridge::kSetValue; });
+  expect_emits("numeric", [](Node& n, Bridge&) { n.numeric = 5; });
+  expect_emits("numeric_min", [](Node& n, Bridge&) { n.numeric_min = 1; });
+  expect_emits("numeric_max", [](Node& n, Bridge&) { n.numeric_max = 10; });
+  expect_emits("row_index", [](Node& n, Bridge&) { n.row_index = 3; });
+  expect_emits("row_count", [](Node& n, Bridge&) { n.row_count = 9; });
+  expect_emits("active_descendant", [&](Node& n, Bridge&) { n.active_descendant = aux_id; });
+  expect_emits("character_lengths", [](Node& n, Bridge&) { n.character_lengths = {1, 2}; });
+  expect_emits("controls", [&](Node& n, Bridge&) { n.controls = {aux_id}; });
+  expect_emits("described_by", [&](Node& n, Bridge&) { n.described_by = {aux_id}; });
+  expect_emits("labelled_by", [&](Node& n, Bridge&) { n.labelled_by = {aux_id}; });
+
+  // Verify recycled Node slots reset every single field to defaults.
+  b.begin_frame(1, 640, 480);
+  Node& dirty = b.add(target_id, Role::kButton, "dirty", "Dirty", Bridge::kClick | Bridge::kFocus);
+  dirty.description = "desc";
+  dirty.value = "val";
+  dirty.url = "https://example.com";
+  dirty.language = "fr";
+  b.set_rect(dirty, 5, 6, 50, 60);
+  dirty.selected = 1;
+  dirty.expanded = 1;
+  dirty.toggled = 1;
+  dirty.checked = 1;
+  dirty.live = 2;
+  dirty.level = 3;
+  dirty.has_popup = 2;
+  dirty.orientation = 1;
+  dirty.modal = true;
+  dirty.disabled = true;
+  dirty.invalid = true;
+  dirty.numeric = 42;
+  dirty.numeric_min = 0;
+  dirty.numeric_max = 100;
+  dirty.row_index = 7;
+  dirty.row_count = 20;
+  dirty.active_descendant = target_id;
+  dirty.character_lengths = {1, 2, 3};
+  dirty.controls = {target_id};
+  dirty.described_by = {target_id};
+  dirty.labelled_by = {target_id};
+  b.end_frame(true);
+
+  // Two frames so the dirty node rotates back into nodes_ and is recycled in place.
+  for (int f = 0; f < 2; ++f) {
+    b.begin_frame(1, 640, 480);
+    b.add(aux_id, Role::kLabel, "clean", "Clean");
+    b.end_frame(true);
+  }
+  Node expected;
+  expected.id = aux_id;
+  expected.role = Role::kLabel;
+  expected.key = "clean";
+  expected.label = "Clean";
+  const Node* actual = find(b, "clean");
+  ASSERT_NE(actual, nullptr);
+  EXPECT_EQ(*actual, expected);
+}
+
+TEST(A11yBridge, ShrinkAndGrowManyNodesAcrossFrames) {
+  Bridge b;
+  auto run_size = [&](int count) {
+    b.begin_frame(1, 1000, 800);
+    b.push(Bridge::id_of("table"), Role::kTable, "table", "Rows").row_count = count;
+    for (int i = 0; i < count; ++i) {
+      const std::string key = "row." + std::to_string(i);
+      Node& row = b.add(Bridge::id_of(key), Role::kRow, key, "Row " + std::to_string(i), Bridge::kClick);
+      b.set_rect(row, 0, float(i * 20), 300, float((i + 1) * 20));
+    }
+    b.pop();
+    b.end_frame(true);
+  };
+
+  run_size(150);
+  ASSERT_EQ(b.last_frame().size(), 152u);  // root + table + 150 rows
+  const Node* tbl = find(b, "table");
+  ASSERT_NE(tbl, nullptr);
+  EXPECT_FLOAT_EQ(tbl->y0, 0.0f);
+  EXPECT_FLOAT_EQ(tbl->y1, 3000.0f);
+  accesskit_tree_update_free(b.build_full_tree());
+
+  run_size(10);
+  ASSERT_EQ(b.last_frame().size(), 12u);
+  tbl = find(b, "table");
+  ASSERT_NE(tbl, nullptr);
+  EXPECT_FLOAT_EQ(tbl->y1, 200.0f);
+  accesskit_tree_update_free(b.build_update());
+
+  run_size(150);
+  ASSERT_EQ(b.last_frame().size(), 152u);
+  EXPECT_EQ(b.duplicate_ids(), 0);
+  accesskit_tree_update_free(b.build_update());
+}
+
 }  // namespace
 }  // namespace imgui_accesskit
