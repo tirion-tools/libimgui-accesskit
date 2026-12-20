@@ -292,5 +292,78 @@ TEST_F(LineEditTest, FocusedFieldLeavesThePointerToOtherItems) {
   ImGui::DestroyContext(ctx);
 }
 
+TEST_F(LineEditTest, TouchModeLongPressSelectionMenuAndHandles) {
+  ImGuiContext* ctx = ImGui::CreateContext();
+  ImGuiIO& io = ImGui::GetIO();
+  io.DisplaySize = ImVec2(390, 844);
+  io.IniFilename = nullptr;
+  io.ConfigInputTrickleEventQueue = false;
+  io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+
+  edit.set_text("alpha beta gamma");
+  edit.set_touch_mode(true);
+  const auto draw_once = [&]() {
+    ImGui::NewFrame();
+    ImGui::SetNextWindowPos(ImVec2(0, 0));
+    ImGui::SetNextWindowSize(io.DisplaySize);
+    ImGui::Begin("touch", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove);
+    ImGui::SetCursorScreenPos(ImVec2(20, 120));
+    edit.draw("field", 320, 44, LineEditColors{0xffffffffu, 0xff888888u, 0xff222222u, 0xff444444u, 0xffd4a857u,
+                                              0x66d4a857u, 0xffffffffu, 0xffffffffu});
+    ImGui::End();
+    ImGui::EndFrame();
+  };
+  draw_once();
+  EXPECT_GT(edit.caret_rect().w, 0.0f);
+
+  // 1. Long-press inside the field selects the word under pointer and opens the floating action bar.
+  SDL_Event down{};
+  down.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+  down.button.button = SDL_BUTTON_LEFT;
+  down.button.clicks = 1;
+  down.button.x = 70.0f;
+  down.button.y = 140.0f;
+  EXPECT_TRUE(edit.handle_event(down));
+  EXPECT_FALSE(edit.touch_menu_open());
+  edit.update_touch_hold(SDL_GetTicks() + 600);
+  EXPECT_TRUE(edit.touch_menu_open());
+  EXPECT_FALSE(edit.selected_text().empty());
+  draw_once();
+
+  // 2. Copy and Cut helpers work on unmasked fields; typing dismisses the floating bar.
+  EXPECT_TRUE(edit.copy_selection());
+  EXPECT_EQ(clipboard(), edit.selected_text());
+  EXPECT_TRUE(type("X"));
+  EXPECT_FALSE(edit.touch_menu_open());
+
+  // 3. Triple-tap selects all and opens the floating bar; masked fields refuse copy/cut.
+  edit.set_text("secret123");
+  SDL_Event triple{};
+  triple.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+  triple.button.button = SDL_BUTTON_LEFT;
+  triple.button.clicks = 3;
+  triple.button.x = 40.0f;
+  triple.button.y = 140.0f;
+  EXPECT_TRUE(edit.handle_event(triple));
+  EXPECT_EQ(edit.selected_text(), "secret123");
+  EXPECT_TRUE(edit.touch_menu_open());
+
+  SDL_SetClipboardText("prior");
+  edit.set_masked(true);
+  EXPECT_FALSE(edit.copy_selection());
+  EXPECT_FALSE(edit.cut_selection());
+  EXPECT_EQ(clipboard(), "prior");
+  EXPECT_EQ(edit.text(), "secret123");
+
+  // 4. Disabling touch mode clears the floating bar and leaves desktop clicks untouched.
+  edit.set_touch_mode(false);
+  EXPECT_FALSE(edit.touch_menu_open());
+  EXPECT_TRUE(edit.handle_event(down));
+  edit.update_touch_hold(SDL_GetTicks() + 600);
+  EXPECT_FALSE(edit.touch_menu_open());
+
+  ImGui::DestroyContext(ctx);
+}
+
 }  // namespace
 }  // namespace imgui_accesskit::text
