@@ -21,6 +21,8 @@
 
 #ifdef _WIN32
 struct accesskit_windows_subclassing_adapter;
+#elif defined(__APPLE__)
+struct accesskit_macos_subclassing_adapter;
 #else
 struct accesskit_unix_adapter;
 #endif
@@ -214,6 +216,8 @@ class Bridge {
   std::string language_ = locale_language();
 #ifdef _WIN32
   accesskit_windows_subclassing_adapter* adapter_ = nullptr;
+#elif defined(__APPLE__)
+  accesskit_macos_subclassing_adapter* adapter_ = nullptr;
 #else
   accesskit_unix_adapter* adapter_ = nullptr;
 #endif

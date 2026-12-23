@@ -8,6 +8,9 @@
 #include <utility>
 
 #include <accesskit.h>
+#ifdef __APPLE__
+#include <objc/runtime.h>
+#endif
 
 namespace imgui_accesskit {
 namespace {
@@ -155,7 +158,7 @@ void action_cb(accesskit_action_request* request, void* user) {
   static_cast<Bridge*>(user)->on_action(*request);
   accesskit_action_request_free(request);
 }
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__APPLE__)
 void deactivation_cb(void* user) { static_cast<Bridge*>(user)->on_deactivate(); }
 #endif
 
@@ -202,6 +205,21 @@ bool Bridge::start(SDL_Window* window, std::string_view title) {
     if (hwnd != nullptr)
       adapter_ = accesskit_windows_subclassing_adapter_new(hwnd, activation_cb, this, action_cb, this);
   }
+#elif defined(__APPLE__)
+  if (adapter_ == nullptr && window != nullptr) {
+    void* ns_window =
+        SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr);
+    if (ns_window != nullptr) {
+      // Forward accessibilityFocusedUIElement from SDL's NSWindow subclass to its content view (AccessKit SDL rule).
+      static std::once_flag forwarder_once;
+      std::call_once(forwarder_once, [ns_window]() {
+        const char* cls_name = object_getClassName(reinterpret_cast<id>(ns_window));
+        if (cls_name != nullptr && *cls_name != '\0')
+          accesskit_macos_add_focus_forwarder_to_window_class(cls_name);
+      });
+      adapter_ = accesskit_macos_subclassing_adapter_for_window(ns_window, activation_cb, this, action_cb, this);
+    }
+  }
 #else
   if (adapter_ == nullptr)
     adapter_ = accesskit_unix_adapter_new(activation_cb, this, action_cb, this, deactivation_cb, this);
@@ -212,6 +230,8 @@ bool Bridge::start(SDL_Window* window, std::string_view title) {
 void Bridge::stop() {
 #ifdef _WIN32
   if (adapter_ != nullptr) accesskit_windows_subclassing_adapter_free(adapter_);
+#elif defined(__APPLE__)
+  if (adapter_ != nullptr) accesskit_macos_subclassing_adapter_free(adapter_);
 #else
   if (adapter_ != nullptr) accesskit_unix_adapter_free(adapter_);
 #endif
@@ -361,6 +381,17 @@ void Bridge::end_frame(bool window_focused) {
   }
 #ifdef _WIN32
   (void)window_focused;  // the subclassing adapter follows WM_SETFOCUS/WM_KILLFOCUS of the window itself
+#elif defined(__APPLE__)
+  if (adapter_ != nullptr) {
+    const int builds = builds_.load(std::memory_order_acquire);
+    if (window_focused != reported_focus_ || builds != reported_builds_) {
+      accesskit_macos_queued_events* events =
+          accesskit_macos_subclassing_adapter_update_view_focus_state(adapter_, window_focused);
+      if (events != nullptr) accesskit_macos_queued_events_raise(events);
+      reported_focus_ = window_focused;
+      reported_builds_ = builds;
+    }
+  }
 #else
   // AccessKit reports FOCUSED only while it believes the window is focused. SDL's focus event can
   // arrive before an assistive technology activates the adapter, so re-sync after every new
@@ -456,6 +487,12 @@ void Bridge::end_frame(bool window_focused) {
     accesskit_windows_queued_events* events =
         accesskit_windows_subclassing_adapter_update_if_active(adapter_, update_cb, this);
     if (events != nullptr) accesskit_windows_queued_events_raise(events);
+  }
+#elif defined(__APPLE__)
+  if (adapter_ != nullptr) {
+    accesskit_macos_queued_events* events =
+        accesskit_macos_subclassing_adapter_update_if_active(adapter_, update_cb, this);
+    if (events != nullptr) accesskit_macos_queued_events_raise(events);
   }
 #else
   if (adapter_ != nullptr) accesskit_unix_adapter_update_if_active(adapter_, update_cb, this);
